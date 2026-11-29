@@ -8,7 +8,7 @@
 
 // still the app's first name: the sweep below finds old caches by it
 const PREFIX = "fortnight-shop-v";
-const CACHE = `${PREFIX}48`;
+const CACHE = `${PREFIX}49`;
 
 /* The test build that used to live in ./next/ is gone, promoted to be this
    one. Its caches are still on any phone that opened it, and nothing will
@@ -30,6 +30,7 @@ const SHELL = [
   "./lib/store.js",
   "./lib/scan.js",
   "./lib/qr.js",
+  "./lib/barcode.js",
   "./lib/vision.js",
   "./lib/foodfacts.js",
   "./lib/sync.js",
