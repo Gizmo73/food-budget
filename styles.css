@@ -420,6 +420,8 @@ button.head { text-align:left; display:flex; align-items:center; gap:8px; }
 .codeshow h2 { margin:0; font-size:20px; font-weight:500; letter-spacing:-0.015em; }
 .codecard { background:#fff; color:#000; border-radius:var(--r-m); padding:16px 0 12px; }
 .barsvg { display:block; max-width:100%; height:auto; margin:0 auto; }
+.codeitem { margin-bottom:24px; }
+.codename { margin:0 0 8px; font-size:16px; font-weight:500; }
 .codedigits {
   margin:4px 0 0; text-align:center; font-family:ui-monospace, monospace; font-size:18px;
   letter-spacing:0.12em; word-break:break-all;

@@ -807,6 +807,11 @@ function viewToast() {
   }</div>`;
 }
 
+// the bars on white with the digits under them, as a till sees them
+const codeCard = (bc, room) =>
+  `<div class="codecard">${barcodeSvg(bc, { ...room, dpr: window.devicePixelRatio || 1 })}
+    <p class="codedigits">${esc(bc.text)}</p></div>`;
+
 /* A stored barcode, big enough for a till's scanner and on white even in the
    dark theme. It is a layer rather than a sheet so that closing it leaves the
    item open where it was. Redrawn on a resize, so the bars are always sized
@@ -823,8 +828,7 @@ function viewShowCode() {
       <button class="btn small ghost" data-act="closeCode">Close</button></div>
     ${
       bc
-        ? `<div class="codecard">${barcodeSvg(bc, { width: wide, height: tall, dpr: window.devicePixelRatio || 1 })}
-            <p class="codedigits">${esc(bc.text)}</p></div>
+        ? `${codeCard(bc, { width: wide, height: tall })}
            <p class="why mt-12 mb-0">${bc.label}. Turn the brightness up and hold the screen flat to the scanner.</p>`
         : `<div class="err mb-0">${esc(s.code)} has characters a barcode cannot carry, so it cannot be drawn.</div>`
     }
@@ -2341,6 +2345,7 @@ function viewSheet() {
   if (s.kind === "settings") return sheetSettings(s);
   if (s.kind === "scanned") return sheetScanned(s);
   if (s.kind === "help") return sheetHelp();
+  if (s.kind === "codes") return sheetCodes();
   if (s.kind === "invite") return sheetInvite(s);
   if (s.kind === "join") return sheetJoin(s);
   if (s.kind === "stock") return sheetStocktake(s);
@@ -3135,6 +3140,7 @@ function sheetSettings(s) {
     <p class="muted">The app fetches itself fresh whenever there is signal, so this should look
     after itself. The button is for when you want to be sure.</p>`;
 
+  const codeCount = storedCodes().list.length;
   const sync = `
     <div class="row gap-8 mb-8">
       <button class="btn tonal grow" data-act="pullNow"${configured ? "" : " disabled"}>Restore from database</button>
@@ -3165,6 +3171,14 @@ function sheetSettings(s) {
         : "Connect a database below first, then you can invite someone with one code."
     }</p>
     <button class="btn ghost wide mb-8" data-act="openHelp">The long way, with their own token</button>
+
+    <h3>Barcodes</h3>
+    <button class="btn tonal wide mb-8" data-act="openCodes"${codeCount ? "" : " disabled"}>Show every barcode</button>
+    <p class="muted mt-0 mb-16">${
+      codeCount
+        ? `${codeCount} stored, one after another, for a till or handset to scan.`
+        : "None stored yet. Scan one onto an item from its Barcodes section."
+    }</p>
 
     <button class="btn ghost wide head" data-act="toggleRepoBox">
       <span class="chev"><i class="ph ph-caret-${set.showRepo ? "down" : "right"}"></i></span> Database, keys and backup
@@ -3305,6 +3319,62 @@ function sheetJoin(s) {
     <label class="mt-8 field"><span class="eyebrow">Your name, so they can see who changed what</span>
       <input class="inp" value="${esc(state.settings.person)}" placeholder="Sam"
         data-act="setSetting" data-key="person"></label>`
+  );
+}
+
+/* Every barcode stored, one per code, for scanning at a till one after
+   another. A code copied to another shop is the same tin, so it shows once with
+   both shops. Products with no code are left out, and the count of them says so. */
+function storedCodes() {
+  const byCode = new Map();
+  let without = 0;
+  for (const ing of state.db.ingredients) {
+    for (const product of productsOf(ing)) {
+      const codes = (product.barcodes || []).filter(Boolean);
+      if (!codes.length) without += 1;
+      for (const code of codes) {
+        const e = byCode.get(code) || { code, item: ing.name, kind: "", shops: [] };
+        // the product's own name only where it says more than the item's
+        if (!e.kind && product.name && norm(product.name) !== norm(ing.name)) e.kind = product.name;
+        if (product.store && !e.shops.includes(product.store)) e.shops.push(product.store);
+        byCode.set(code, e);
+      }
+    }
+  }
+  const list = [...byCode.values()].sort(
+    (a, b) => a.item.localeCompare(b.item, "en", { sensitivity: "base" }) || a.code.localeCompare(b.code)
+  );
+  return { list, without };
+}
+
+function sheetCodes() {
+  const { list, without } = storedCodes();
+  const room = { width: Math.min(window.innerWidth || 390, 560) - 34 };
+  const rows = list
+    .map((e) => {
+      const bc = barcodeFor(e.code);
+      return `<div class="codeitem">
+        <p class="codename">${esc(e.item)}${e.kind ? ` &middot; ${esc(e.kind)}` : ""}${
+        e.shops.length ? ` <span class="muted">at ${esc(e.shops.join(", "))}</span>` : ""
+      }</p>
+        ${bc ? codeCard(bc, room) : `<div class="err mb-0">${esc(e.code)} has characters a barcode cannot carry.</div>`}
+      </div>`;
+    })
+    .join("");
+  return shell(
+    "Every barcode",
+    list.length
+      ? `${list.length} stored. Turn the brightness up and hold each one flat to the scanner.`
+      : "None stored yet.",
+    `${
+      without
+        ? `<p class="why mt-0 mb-16">${without} ${without === 1 ? "item has" : "items have"} no barcode stored, so ${
+            without === 1 ? "it is" : "they are"
+          } left out.</p>`
+        : ""
+    }
+    ${list.length ? rows : `<p class="muted">Scan one onto an item from its Barcodes section.</p>`}
+    <button class="btn ghost wide mt-8" data-act="openSettings">Back to settings</button>`
   );
 }
 
@@ -4702,6 +4772,7 @@ const actions = {
   openHelp: () => setSheet({ kind: "help" }),
 
   openInvite: () => setSheet({ kind: "invite", msg: "" }),
+  openCodes: () => setSheet({ kind: "codes" }),
   openJoin: () => setSheet({ kind: "join", code: "", err: "", msg: "" }),
   selectInvite: () => {},
   copyInvite: async () => {
@@ -5848,7 +5919,7 @@ const actions = {
    taking it away would trap you on the page. */
 
 // sheets opened from Settings go back to Settings rather than all the way out
-const FROM_SETTINGS = ["invite", "join", "help"];
+const FROM_SETTINGS = ["invite", "join", "help", "codes"];
 
 function goBack() {
   if (state.dialog) { dialogNo(); return "dialog"; }
@@ -6067,7 +6138,7 @@ root.addEventListener("change", dispatch);
 
 // a barcode on screen is sized in whole screen pixels, so it is redrawn when the screen turns
 window.addEventListener("resize", () => {
-  if (state.showCode) draw();
+  if (state.showCode || (state.sheet && state.sheet.kind === "codes")) draw();
 });
 
 /* Typing does not redraw — the app commits on blur — so the box has to keep
