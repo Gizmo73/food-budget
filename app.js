@@ -25,6 +25,7 @@ import {
 } from "./lib/calc.js";
 import { startScan, QR_FORMATS } from "./lib/scan.js";
 import { qrSvg } from "./lib/qr.js";
+import { barcodeFor, barcodeSvg } from "./lib/barcode.js";
 import { readReceipt, readNutrition, providerName } from "./lib/vision.js";
 import { lookupBarcode } from "./lib/foodfacts.js";
 import { pull, push } from "./lib/sync.js";
@@ -42,6 +43,8 @@ const state = {
   calc: null, reveal: null, query: "", incoming: null,
   // a question asked over whatever is open, and the undo offered after a routine action
   dialog: null, toast: null,
+  // a stored barcode drawn full screen for a till to scan, over whatever is open
+  showCode: null,
   /* The day being moved, and whether the days that have gone are unfolded. */
   swapFrom: null, showPast: false,
 };
@@ -717,6 +720,7 @@ function render() {
     viewTabs(),
     viewSheet(),
     viewToast(),
+    viewShowCode(),
     viewPicker(),
     viewDialog(),
   ].join("");
@@ -801,6 +805,30 @@ function viewToast() {
   return `<div class="toast" role="status"><span class="grow">${esc(t.text)}</span>${
     t.undo ? '<button class="btn small ghost" data-act="undoToast">Undo</button>' : ""
   }</div>`;
+}
+
+/* A stored barcode, big enough for a till's scanner and on white even in the
+   dark theme. It is a layer rather than a sheet so that closing it leaves the
+   item open where it was. Redrawn on a resize, so the bars are always sized
+   to the screen they are on. */
+function viewShowCode() {
+  const s = state.showCode;
+  if (!s) return "";
+  const bc = barcodeFor(s.code);
+  // the scrim and the card each leave 16px a side, and the words around the bars take about 230px of height
+  const wide = Math.min(window.innerWidth || 390, 560) - 64;
+  const tall = (window.innerHeight || 820) - 230;
+  return `<div class="scrim codescrim" data-codedismiss="1"><div class="codeshow" role="dialog" aria-modal="true" aria-labelledby="code-title">
+    <div class="row gap-8 mb-12"><h2 id="code-title" class="grow">${esc(s.name || "Barcode")}</h2>
+      <button class="btn small ghost" data-act="closeCode">Close</button></div>
+    ${
+      bc
+        ? `<div class="codecard">${barcodeSvg(bc, { width: wide, height: tall, dpr: window.devicePixelRatio || 1 })}
+            <p class="codedigits">${esc(bc.text)}</p></div>
+           <p class="why mt-12 mb-0">${bc.label}. Turn the brightness up and hold the screen flat to the scanner.</p>`
+        : `<div class="err mb-0">${esc(s.code)} has characters a barcode cannot carry, so it cannot be drawn.</div>`
+    }
+  </div></div>`;
 }
 
 function viewDialog() {
@@ -2048,7 +2076,9 @@ function productCard(ing, product, chosen, expanded) {
   const codes = (product.barcodes || []).length
     ? (product.barcodes || [])
         .map(
-          (b) => `<span class="pill on codechip">${esc(b)}
+          (b) => `<span class="pill on codechip"><button class="codeopen" data-act="showCode"
+             data-code="${esc(b)}" data-name="${esc(product.name || ing.name)}"
+             aria-label="Show barcode ${esc(b)} to scan"><i class="ph ph-barcode"></i>${esc(b)}</button>
            <button class="btn small ghost codex" data-act="delBarcode"
              data-id="${ing.id}" data-product="${esc(product.id)}" data-code="${esc(b)}">&times;</button></span>`
         )
@@ -2124,7 +2154,8 @@ function productCard(ing, product, chosen, expanded) {
       "barcodes",
       "Barcodes",
       (product.barcodes || []).length ? `${product.barcodes.length} scanned` : "none yet",
-      `<div class="mb-8">${codes}</div>
+      `${(product.barcodes || []).length ? `<p class="why mt-0 mb-8">Tap a code to show it for a till to scan.</p>` : ""}
+      <div class="mb-8">${codes}</div>
       <button class="btn small tonal" data-act="addBarcode" data-id="${ing.id}"
         data-product="${esc(product.id)}">Scan a barcode</button>`
     )}
@@ -4162,6 +4193,14 @@ const actions = {
   dialogNo,
   pickChoose: (el) => closePicker(el.dataset.value),
   pickCancel: () => closePicker(null),
+  showCode: (el) => {
+    state.showCode = { code: el.dataset.code, name: el.dataset.name };
+    draw();
+  },
+  closeCode: () => {
+    state.showCode = null;
+    draw();
+  },
   setPickerQuery: (el) => {
     if (state.picker) state.picker.query = el.value;
   },
@@ -5814,6 +5853,7 @@ const FROM_SETTINGS = ["invite", "join", "help"];
 function goBack() {
   if (state.dialog) { dialogNo(); return "dialog"; }
   if (state.picker) { closePicker(null); return "picker"; }
+  if (state.showCode) { actions.closeCode(); return "barcode"; }
   if (cam) { closeCamera(); return "camera"; }
   const s = state.sheet;
   if (s) {
@@ -6016,6 +6056,7 @@ root.addEventListener("click", (e) => {
   // a tap beside a sheet closes it only where the sheet says it may (see shell)
   if (e.target.classList && e.target.classList.contains("scrim")) {
     if (e.target.dataset.pickdismiss === "1") closePicker(null);
+    else if (e.target.dataset.codedismiss === "1") actions.closeCode();
     else if (e.target.dataset.dismiss === "1") setSheet(null);
     return;
   }
@@ -6023,6 +6064,11 @@ root.addEventListener("click", (e) => {
   dispatch(e);
 });
 root.addEventListener("change", dispatch);
+
+// a barcode on screen is sized in whole screen pixels, so it is redrawn when the screen turns
+window.addEventListener("resize", () => {
+  if (state.showCode) draw();
+});
 
 /* Typing does not redraw — the app commits on blur — so the box has to keep
    up with the keyboard on its own. */
