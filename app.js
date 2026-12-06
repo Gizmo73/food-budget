@@ -921,7 +921,10 @@ function viewList() {
   const jotShops = [...new Set(jottings.map((j) => j.store))].filter(
     (name) => shopKey(name) && !c.stores.some((st) => shopKey(st.name) === shopKey(name))
   );
-  const groups = [...c.stores, ...jotShops.map((name) => ({ name, lines: [], total: 0 }))];
+  const byAisle = state.settings.listSort === "aisle";
+  const groups = [...c.stores, ...jotShops.map((name) => ({ name, lines: [], total: 0 }))].map((g) =>
+    byAisle ? { ...g, lines: g.lines.slice().sort(aisleOrder) } : g
+  );
 
   const group = (store) => {
     const shut = isShut("collapsedList", store.name);
@@ -962,7 +965,18 @@ function viewList() {
     </div>`
     : "";
 
+  const sortToggle = groups.length
+    ? `<div class="row mb-8">
+        <span class="eyebrow grow">Sort</span>
+        <div class="seg">
+          <button data-act="setListSort" data-sort="shop" data-on="${byAisle ? 0 : 1}">By shop</button>
+          <button data-act="setListSort" data-sort="aisle" data-on="${byAisle ? 1 : 0}">By aisle</button>
+        </div>
+      </div>`
+    : "";
+
   const body =
+    sortToggle +
     (groups.length || loose.length
       ? groups.map(group).join("")
       : `<div class="empty">Nothing to buy yet. Plan meals on the Plan tab, or add something above.</div>`) +
@@ -1110,6 +1124,106 @@ function jotting(j, shops) {
   </div>`;
 }
 
+/* Along a shop in aisle order: numbered aisles first, as numbers, then any
+   with a name, then those with none. Same aisle falls back to the item's name. */
+function aisleOrder(a, b) {
+  const key = (l) => {
+    const t = String((l.product && l.product.aisle) || "").trim();
+    if (!t) return [2, 0, ""];
+    const n = parseFloat(t);
+    return Number.isFinite(n) ? [0, n, t] : [1, 0, t.toLowerCase()];
+  };
+  const [ra, na, ta] = key(a);
+  const [rb, nb, tb] = key(b);
+  return ra - rb || na - nb || ta.localeCompare(tb) || a.ing.name.localeCompare(b.ing.name);
+}
+
+/* Which planned meals (from today on) and which kept meals ask for an item. */
+function usesOf(ing) {
+  const byMeal = mealsById();
+  const uses = (items) => (items || []).some((it) => it.ingredientId === ing.id);
+  const start = state.db.planStart;
+  const planned = new Map();
+  const mark = (label, idx) => {
+    if (!planned.has(label)) planned.set(label, []);
+    const name = dayName(start, idx);
+    if (!planned.get(label).includes(name)) planned.get(label).push(name);
+  };
+  const first = state.calc ? state.calc.firstDay || 0 : 0;
+  (state.db.plan || []).forEach((day, idx) => {
+    if (!day || idx < first) return;
+    SLOTS.forEach((slot) =>
+      [0, 1].forEach((who) => {
+        const ov = dayOverride(day, slot.key, who);
+        const meal = slotPair(day, slot.key)[who] ? byMeal[slotPair(day, slot.key)[who]] : null;
+        const items = ov ? ov.items : meal ? meal.items : null;
+        if (uses(items)) mark(ov ? (meal && meal.name) || ov.name || "Loose meal" : meal.name, idx);
+      })
+    );
+    [0, 1].forEach((who) => {
+      if (uses(dayExtras(day, who))) mark("Extras", idx);
+    });
+  });
+  const others = state.db.meals.filter((m) => uses(m.items) && !planned.has(m.name)).map((m) => m.name);
+  return { planned: [...planned.entries()], others: others.sort((a, b) => a.localeCompare(b)) };
+}
+
+/* Tap an item on the list: what needs it, whether it is pinned, and a way to
+   buy it somewhere other than the cheapest without going into the plan. */
+function sheetListItem(s) {
+  const ing = ingredient(s.id);
+  if (!ing) return "";
+  const products = productsOf(ing);
+  const chosen = chooseProduct(ing);
+  const pinned = !!(chosen && isPinned(ing, chosen));
+  const { planned, others } = usesOf(ing);
+
+  const where = products
+    .map((p) => {
+      const on = chosen && p.id === chosen.id;
+      const pp = portionsPer(p) > 0 ? ` &middot; £${money(productPortionCost(p))} a portion` : "";
+      return `<button class="pickrow subcard${on ? " on" : ""}" data-act="pinProduct" data-id="${esc(ing.id)}"
+        data-product="${esc(p.id)}"><span class="shop">${esc(p.name || ing.name)}${
+        on ? ` <span class="qty">${pinned ? "pinned" : "cheapest"}</span>` : ""
+      }</span><span class="detail">${esc(p.store || "No shop yet")} &middot; £${money(p.pricePerPack)} a pack${pp}${
+        p.aisle ? ` &middot; aisle ${esc(p.aisle)}` : ""
+      }</span></button>`;
+    })
+    .join("");
+
+  const list = (rows) => `<ul class="uses">${rows.join("")}</ul>`;
+  const usedBy =
+    planned.length || others.length
+      ? `${
+          planned.length
+            ? `<span class="d-block mt-12 mb-4 eyebrow">On the plan</span>${list(
+                planned.map(([name, days]) => `<li>${esc(name)} <span class="muted">&middot; ${esc(days.join(", "))}</span></li>`)
+              )}`
+            : ""
+        }${
+          others.length
+            ? `<span class="d-block mt-12 mb-4 eyebrow">Also in</span>${list(others.map((n) => `<li>${esc(n)}</li>`))}`
+            : ""
+        }`
+      : `<p class="muted">No meal uses it. It is on the list because it was added by hand.</p>`;
+
+  return shell(
+    esc(ing.name),
+    pinned ? "Pinned: the list always buys this one." : "The list buys the cheapest.",
+    `<span class="d-block mb-4 eyebrow">Buy it from</span>
+     ${where}
+     ${
+       pinned
+         ? `<button class="btn small tonal mt-8" data-act="pinProduct" data-id="${esc(ing.id)}"
+             data-product="${esc(chosen.id)}">Go back to the cheapest</button>`
+         : `<p class="why mt-8">Tap a shop to pin it for this item. Tap it again to unpin.</p>`
+     }
+     ${usedBy}
+     <button class="mt-16 btn tonal wide" data-act="closeSheet">Done</button>`,
+    true
+  );
+}
+
 function ticket(l, dots = true) {
   // the shelf price of one pack, then the offer if there is one. Stock, packs
   // left over and hand-added counts are deliberately not here: the line is
@@ -1117,6 +1231,7 @@ function ticket(l, dots = true) {
   const priced = Number(l.product && l.product.pricePerPack) > 0;
   const detail = [priced ? `£${money(l.product.pricePerPack)} each` : "price to come from the receipt"];
   if (l.offer) detail.push(l.offer);
+  if (l.product && l.product.aisle) detail.push(`aisle ${esc(l.product.aisle)}`);
 
   /* The heading is the ingredient, because that is what the meal asked for.
      The product goes underneath, because that is what you pick off the shelf,
@@ -1125,7 +1240,8 @@ function ticket(l, dots = true) {
   const named = product && product !== l.ing.name;
 
   return `<div class="ticket">
-    <div class="grow">
+    <div class="grow tap" role="button" tabindex="0" data-act="openListItem" data-id="${l.ing.id}"
+      data-product="${esc((l.product && l.product.id) || "")}" aria-label="${esc(l.ing.name)}: where it is used, and where to buy it">
       <div class="name trunc">${l.stale && dots ? '<span class="dot"></span>' : ""}${esc(l.ing.name)} <span class="qty">&times; ${l.packs}</span></div>
       ${named ? `<div class="meta">${esc(product)}</div>` : ""}
       <div class="meta">${detail.join(" &middot; ")}</div>
@@ -1135,14 +1251,8 @@ function ticket(l, dots = true) {
           ? `<div class="meta">this one only, asked for by name</div>`
           : l.only
           ? `<div class="meta">this one only, added by hand</div>`
-          : l.cheaper && l.cheaper.perPortion > 0.001
-          ? `<div class="meta save">cheapest of ${l.cheaper.count}${
-              isPinned(l.ing, l.product) ? ", pinned" : ""
-            } &middot; ${esc(l.cheaper.against.name || l.cheaper.against.store || "another")} is £${money(
-              l.cheaper.perPortion
-            )} more a portion</div>`
-          : isPinned(l.ing, l.product) && l.cheaper
-          ? `<div class="meta">pinned &middot; ${l.cheaper.count} priced</div>`
+          : isPinned(l.ing, l.product)
+          ? `<div class="meta">pinned</div>`
           : ""
       }
     </div>
@@ -2125,6 +2235,9 @@ function productCard(ing, product, chosen, expanded) {
         <input class="inp mono" type="number" step="0.01" min="0" value="${product.pricePerPack}"
           data-act="setProductPrice" data-id="${ing.id}" data-product="${esc(product.id)}"></label>
     </div>
+    <label class="field mb-8"><span class="eyebrow">Aisle</span>
+      <input class="inp" value="${esc(product.aisle || "")}" placeholder="e.g. 12" autocomplete="off"
+        data-act="setProductAisle" data-id="${ing.id}" data-product="${esc(product.id)}"></label>
     <div class="row ai-end gap-8 mb-8">
       <label class="field grow"><span class="eyebrow">In stock, portions</span>
         <input class="inp mono" type="number" step="0.5" min="0" value="${trim2(stock)}"
@@ -2353,6 +2466,7 @@ function viewSheet() {
   if (s.kind === "labelAsk") return sheetLabelAsk(s);
   if (s.kind === "day") return sheetDay(s);
   if (s.kind === "add") return sheetAdd(s);
+  if (s.kind === "listItem") return sheetListItem(s);
   return "";
 }
 
@@ -4773,6 +4887,14 @@ const actions = {
     await saveSettings(state.settings);
     draw();
   },
+  setListSort: async (el) => {
+    state.settings = { ...state.settings, listSort: el.dataset.sort };
+    await saveSettings(state.settings);
+    draw();
+  },
+  openListItem: (el) => setSheet({ kind: "listItem", id: el.dataset.id, productId: el.dataset.product || "" }),
+  setProductAisle: (el) =>
+    patchProduct(el.dataset.id, el.dataset.product, { aisle: el.value.trim() }),
   setItemSort: async (el) => {
     state.settings = { ...state.settings, itemSort: el.dataset.sort };
     await saveSettings(state.settings);
