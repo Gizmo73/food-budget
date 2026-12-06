@@ -534,3 +534,8 @@ textarea.inp.jot {
 .seg button[data-on="1"] { background:var(--surface); color:var(--ink); }
 /* a switch that is only as wide as its words, as beside an amount */
 .seg.noshrink button { flex:0 0 auto; padding:0 12px; }
+
+/* a list line opens its detail when tapped, so the whole text block is the target */
+.ticket .tap { cursor:pointer; align-self:stretch; display:flex; flex-direction:column; justify-content:center; min-height:44px; min-width:0; }
+.uses { margin:0; padding-left:20px; }
+.uses li { padding:4px 0; }
