@@ -2385,26 +2385,36 @@ function addLive(s) {
   const q = (s.query || "").trim();
   const found = addMatches(s);
 
+  /* An item with several products gets a row for each, so you add the soup you
+     want and not whichever is cheapest. A lone product keeps the one plain row. */
   const rows = found
-    .map((ing) => {
-      const chosen = chooseProduct(ing);
-      const on = Math.max(0, Number(ing.extraPacks) || 0);
+    .flatMap((ing) => {
+      const all = productsOf(ing);
+      return all.length > 1 ? all.map((p) => ({ ing, product: p })) : [{ ing, product: null }];
+    })
+    .map(({ ing, product }) => {
+      const chosen = product || chooseProduct(ing);
+      const pid = product ? ` data-product="${esc(product.id)}"` : "";
+      const on = product
+        ? Math.max(0, Number(product.extraPacks) || 0)
+        : Math.max(0, Number(ing.extraPacks) || 0);
+      const label = product ? `${ing.name} \u2013 ${product.name || "Unnamed"}` : ing.name;
       return `<div class="row gap-8 mb-8">
-        <button class="m-0 pickrow subcard grow" data-act="addFromSheet" data-id="${esc(ing.id)}">
-          <span class="shop">${esc(ing.name)}${on ? ` <span class="qty">&times; ${on}</span>` : ""}</span>
+        <button class="m-0 pickrow subcard grow" data-act="addFromSheet" data-id="${esc(ing.id)}"${pid}>
+          <span class="shop">${esc(label)}${on ? ` <span class="qty">&times; ${on}</span>` : ""}</span>
           <span class="detail">${
             chosen
               ? `${esc(chosen.store || "No shop yet")} &middot; £${money(chosen.pricePerPack)} a pack`
               : "Nothing to buy yet"
           }</span>
         </button>
-        <button class="btn small tonal" data-act="boughtFromSheet" data-id="${esc(ing.id)}"
+        <button class="btn small tonal" data-act="boughtFromSheet" data-id="${esc(ing.id)}"${pid}
           title="Already bought: put a pack straight into stock">Bought</button>
         ${
           // the space is kept when there is nothing to take back, so rows stay one width
           on
-            ? `<button class="btn small ghost" data-act="lessExtra" data-id="${esc(ing.id)}"
-                aria-label="One fewer ${esc(ing.name)}">&minus;</button>`
+            ? `<button class="btn small ghost" data-act="lessExtra" data-id="${esc(ing.id)}"${pid}
+                aria-label="One fewer ${esc(label)}">&minus;</button>`
             : `<span class="invisible btn small ghost" aria-hidden="true">&minus;</span>`
         }
       </div>`;
@@ -4795,7 +4805,13 @@ const actions = {
   applyJoin: () => joinList(state.sheet.code),
   lessExtra: (el) => {
     const ing = ingredient(el.dataset.id);
-    if (ing) patchIngredient(ing.id, { extraPacks: Math.max(0, (Number(ing.extraPacks) || 0) - 1) });
+    if (!ing) return;
+    const product = el.dataset.product ? productOf(ing.id, el.dataset.product) : null;
+    if (product) {
+      patchProduct(ing.id, product.id, { extraPacks: Math.max(0, (Number(product.extraPacks) || 0) - 1) });
+      return;
+    }
+    patchIngredient(ing.id, { extraPacks: Math.max(0, (Number(ing.extraPacks) || 0) - 1) });
   },
   /* ---- hand-written lines ---- */
 
@@ -4808,21 +4824,24 @@ const actions = {
   addFromSheet: async (el) => {
     const ing = ingredient(el.dataset.id);
     if (!ing) return;
-    const chosen = chooseProduct(ing);
-    const packs = (Number(ing.extraPacks) || 0) + 1;
+    // a product named on the row is pinned to that exact thing
+    const product = el.dataset.product ? productOf(ing.id, el.dataset.product) : null;
+    const chosen = product || chooseProduct(ing);
+    const packs = (Number(product ? product.extraPacks : ing.extraPacks) || 0) + 1;
     await openListShop((chosen && chosen.store) || "Unassigned");
     state.sheet = {
       ...state.sheet,
-      msg: `${ing.name} is on the list${packs > 1 ? `, ${packs} packs` : ""}.`,
+      msg: `${product ? `${ing.name} \u2013 ${product.name || "Unnamed"}` : ing.name} is on the list${packs > 1 ? `, ${packs} packs` : ""}.`,
       err: "",
     };
-    patchIngredient(ing.id, { extraPacks: packs });
+    if (product) patchProduct(ing.id, product.id, { extraPacks: packs });
+    else patchIngredient(ing.id, { extraPacks: packs });
   },
 
   // a top-up that never went on the list: a pack straight into stock
   boughtFromSheet: (el) => {
     const ing = ingredient(el.dataset.id);
-    const product = ing && chooseProduct(ing);
+    const product = ing && (el.dataset.product ? productOf(ing.id, el.dataset.product) : chooseProduct(ing));
     if (!product) return;
     const was = product.stockPortions;
     const set = (stock) => patchProduct(ing.id, product.id, { stockPortions: stock });
